@@ -1778,6 +1778,11 @@ If us_application_is_runable Then   // A draconian check. If a space found in pa
   ApplyDatabaseEngineName;         // Menus and buttons name the installed engine (us_opt.ini), not 'MySQL'
   CreateEngineSwitchMenuItem;       // Database menu: switch between MariaDB and MySQL
   us_auto_generate_ssl_cert;        // Issue a CA-signed certificate when missing, expired or self-signed (before 2.5.0)
+  If us_vhosts_force_https and (ParamCount = 0) Then  // Vhosts from before 2.5.1 get the http -> https redirect
+    us_MessageDlg('Apache Vhosts',
+      'Your Vhosts now always open as https: a plain http address' + sLineBreak +
+      'is forwarded to the https version.' + sLineBreak + sLineBreak +
+      'Restart Apache for this to take effect.', mtInformation,[mbOk],0);
 
   //--- First interactive start: proactively offer to trust the local CA
   //    (asked once) instead of hiding it in Apache > Apache SSL.

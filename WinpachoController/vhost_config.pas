@@ -26,6 +26,7 @@ procedure us_vhost_portable_conf(const folder_name:string;
             out doc_root, dir_path, folder_path:string);  // Config values for a folder under vhosts\
 function  us_seed_portable_vhost_folder(const folder_path:string): boolean; // Create folder + .htaccess/favicon
 function  us_add_vhost_block(In_DocRoot, In_DirPath, In_ServerName:string): boolean; // http + https block
+function  us_vhosts_force_https: boolean;                 // Older vhosts: add the http -> https redirect
 function  us_read_vhosts(out_list:TStrings): boolean;    // User vhosts as host=DocumentRoot (False: unreadable)
 function  us_resolve_vhost_root(root:string; out doc_root, dir_path, folder_path, reason:string): boolean; // List folder -> config values
 procedure us_export_vhosts;                              // Menu: Export Vhosts
@@ -111,6 +112,75 @@ begin
 end;
 
 {===============================================================
+ https only: the http block of a vhost sends every request to the
+ https address of the same host name, path and query. Only while SSL
+ is on (mod_ssl.c, not "ssl_module": that spelling marks our https
+ wrapper for the delete/clean-up parsers). 302 instead of 301:
+ browsers keep a 301 forever, which would break http after SSL is
+ switched off.
+----------------------------------------------------------------}
+const
+  HTTPS_REDIRECT_MARK = 'RewriteRule ^ https://';
+
+procedure insert_https_redirect(list:TStringList; at:integer);
+begin
+  list.Insert(at,   ' # https only: http requests go to the https address of the same host');
+  list.Insert(at+1, ' <IfModule mod_ssl.c>');
+  list.Insert(at+2, '   RewriteEngine On');
+  list.Insert(at+3, '   ' + HTTPS_REDIRECT_MARK + '%{SERVER_NAME}:${AP_SSL_PORT}%{REQUEST_URI} [R=302,L]');
+  list.Insert(at+4, ' </IfModule>');
+end;
+
+{ Add the https redirect to every user vhost http block that lacks it
+  (vhosts created before 2.5.1). The default vhost (_default_) keeps
+  serving http. True when the file was changed. }
+function us_vhosts_force_https: boolean;
+var
+  sList          :TStringList;
+  i, j, k        :integer;
+  has_redirect   :boolean;
+begin
+  Result := False;
+  If Not FileExists(USF_APACHE_VHOST_CNF) Then Exit;
+  sList := TStringList.Create;
+  try
+    try
+      sList.LoadFromFile(USF_APACHE_VHOST_CNF);
+      i := 0;
+      While i < sList.Count Do
+       begin
+         If ExecRegExpr('^\s*<VirtualHost\s+\*:\$\{AP_PORT\}>', sList[i]) Then
+          begin
+            j := i;
+            While (j < sList.Count) and Not ExecRegExpr('^\s*</VirtualHost>', sList[j]) Do Inc(j);
+            If j >= sList.Count Then Break;           // Unterminated block: leave the file alone
+            has_redirect := False;
+            for k:=i to j do
+              If Pos(HTTPS_REDIRECT_MARK, sList[k]) > 0 Then has_redirect := True;
+            If Not has_redirect Then
+             begin
+               insert_https_redirect(sList, j);
+               j := j + 5;
+               Result := True;
+             end;
+            i := j;
+          end;
+         Inc(i);
+       end;
+      If Result Then
+       begin
+         Result := FileIsWritable(USF_APACHE_VHOST_CNF);
+         If Result Then sList.SaveToFile(USF_APACHE_VHOST_CNF);
+       end;
+    except
+      Result := False;   // Locked or unreadable: the vhosts keep serving http, retried at the next start
+    end;
+  finally
+    sList.Free;
+  end;
+end;
+
+{===============================================================
 Add Vhost block to httpd-vhosts.conf (nothing happens when a block
 with this ServerName exists already):
   In_DocRoot - DocumentRoot value (portable US_ROOTF token + /vhosts/name or an
@@ -154,6 +224,7 @@ begin
    sList.Add('   AllowOverride All   ');
    sList.Add('   Require all granted ');
    sList.Add(' </Directory> ');
+   insert_https_redirect(sList, sList.Count);
    sList.Add('</VirtualHost> ');
    sList.Add('');
    //-- Matching SSL vhost on the SSL port (https://<domain>).
