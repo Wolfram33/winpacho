@@ -17,7 +17,8 @@ uses
   Classes, SysUtils, LazFileUtils, FileUtil, Dialogs, Controls, RegExpr,
   default_config_vars,
   us_common_procedures,
-  us_common_functions;
+  us_common_functions,
+  us_ssl_cert;
 
 function  us_enable_vhost_include: boolean;              // Activate the vhosts Include in httpd.conf
 function  us_vhost_include_warning: string;              // What to do when that failed
@@ -25,7 +26,6 @@ procedure us_vhost_portable_conf(const folder_name:string;
             out doc_root, dir_path, folder_path:string);  // Config values for a folder under vhosts\
 function  us_seed_portable_vhost_folder(const folder_path:string): boolean; // Create folder + .htaccess/favicon
 function  us_add_vhost_block(In_DocRoot, In_DirPath, In_ServerName:string): boolean; // http + https block
-procedure us_offer_vhost_cert_trust(const intro:string); // Ask to trust the rebuilt certificate
 function  us_read_vhosts(out_list:TStrings): boolean;    // User vhosts as host=DocumentRoot (False: unreadable)
 function  us_resolve_vhost_root(root:string; out doc_root, dir_path, folder_path, reason:string): boolean; // List folder -> config values
 procedure us_export_vhosts;                              // Menu: Export Vhosts
@@ -195,22 +195,6 @@ begin
   finally
    sList.Free;
   end;
-end;
-
-{ The certificate was rebuilt for new vhost domains - the previous trust no
-  longer covers it, browsers would warn again. }
-procedure us_offer_vhost_cert_trust(const intro:string);
-begin
-  If us_MessageDlg('Vhosts created - trust certificate?',
-    intro + sLineBreak + sLineBreak +
-    'HTTPS is set up: the server certificate was rebuilt so it also' + sLineBreak +
-    'covers the new domains. Browsers only drop their warning after the' + sLineBreak +
-    'rebuilt certificate is trusted again.' + sLineBreak + sLineBreak +
-    'Trust the rebuilt certificate in Windows now?' + sLineBreak +
-    '(Afterwards restart your browser completely. Also available' + sLineBreak +
-    'later: Apache > Apache SSL > Trust certificate in Windows.)',
-    mtConfirmation,[mbYes,mbNo],0) = mrYes Then
-      us_trust_ssl_cert;
 end;
 
 {===============================================================

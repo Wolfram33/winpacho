@@ -122,14 +122,14 @@
 
     <section id="https">
       <h2><span class="ico">🔒</span> HTTPS &amp; certificates</h2>
-      <p><code>https://localhost</code> works out of the box: on first start the controller generates a self-signed certificate (covering <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>) and enables SSL. When SSL is on, the controller opens the start page as <code>https://</code>.</p>
-      <h3>Remove the browser warning</h3>
+      <p><code>https://localhost</code> works out of the box: on first start the controller creates its own local certificate authority (<b>winpacho Local CA</b>), issues a server certificate signed by it (covering <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code> and all Vhost domains) and enables SSL. When SSL is on, the controller opens the start page as <code>https://</code>.</p>
+      <h3>Remove the browser warning – once</h3>
       <ol class="steps">
-        <li>The controller <b>asks on its first start</b> whether to trust the certificate → confirm with <b>Yes</b> and accept the Windows prompt. (Any time later: <b>Apache &gt; Apache SSL &gt; Trust certificate in Windows</b>.)</li>
-        <li>Restart the browser completely (Chrome: <code>chrome://restart</code>).</li>
+        <li>The controller <b>asks on its first start</b> whether to trust the certificate authority → confirm with <b>Yes</b> and accept the Windows prompt. (Any time later: <b>Apache &gt; Apache SSL &gt; Trust certificate in Windows</b>.)</li>
+        <li>Restart the browser completely once (Chrome: <code>chrome://restart</code>; Firefox: close every window) and restart Apache.</li>
       </ol>
-      <div class="note">One certificate covers localhost <i>and</i> all your Vhost domains. Both HTTP and HTTPS serve the same <code>www</code> folder — and with Vhosts, unknown host names (e.g. access by IP) fall back to <code>www</code> on both ports.</div>
-      <div class="note"><b>Firefox</b> ignores the Windows certificate store by default. When Firefox is installed, the controller offers (once, after trusting) to enable Mozilla's official <code>ImportEnterpriseRoots</code> policy for the current user so Firefox uses the Windows store too — undo by deleting the value under <code>HKCU\Software\Policies\Mozilla\Firefox\Certificates</code>. Alternatively import the certificate manually in Firefox's certificate settings.</div>
+      <div class="note">Trusting is needed only once: certificates reissued for new Vhosts are signed by the same authority and accepted right away. Both HTTP and HTTPS serve the same <code>www</code> folder — and with Vhosts, unknown host names (e.g. access by IP) fall back to <code>www</code> on both ports.</div>
+      <div class="note warn">Keep <code>core\apache2\server_certs\winpacho-ca.key</code> private: whoever has it can create certificates your browsers trust for any domain.</div>
     </section>
 
     <section id="vhosts">
@@ -139,7 +139,7 @@
         <li><b>Apache &gt; Apache Vhosts &gt; Create Apache Vhost</b>.</li>
         <li>Document root: a plain name (portable, created under <code>vhosts\</code>) <b>or</b> click <b>Browse…</b> and choose any folder, e.g. <code>D:\projects\app</code>.</li>
         <li>Server name, e.g. <code>app.test</code> — the controller adds it to the Windows hosts file automatically.</li>
-        <li><b>Create Vhost</b> → the certificate is rebuilt automatically to cover the new domain; answer the trust question with <b>Yes</b> → restart the browser → restart Apache.</li>
+        <li><b>Create Vhost</b> → the certificate is reissued automatically to cover the new domain → restart Apache. (Only while the certificate authority is not trusted yet, the controller asks to trust it.)</li>
       </ol>
       <p><code>http://app.test</code> and <code>https://app.test</code> both serve your project. <code>mod_rewrite</code>, <code>AllowOverride All</code> and <code>FollowSymLinks</code> are set, so <code>.htaccess</code> rewrites work immediately.</p>
       <div class="note warn">Deleting a Vhost only offers to remove folders created under <code>vhosts\</code>. An external project folder you pointed to is never deleted. The built-in default host (the localhost/<code>www</code> fallback) is protected and never listed for deletion.</div>
@@ -197,7 +197,7 @@
       <h3>“could not find driver” (PDO)</h3>
       <p>Enable the DB extension for the active version: <b>PHP &gt; Edit Basic and Modules</b> → tick <code>pdo_sqlite</code>+<code>sqlite3</code> or <code>pdo_mysql</code> → restart Apache.</p>
       <h3>HTTPS still warns after trusting</h3>
-      <p>Run <b>Regenerate certificate for all Vhosts</b>, trust again, and fully restart the browser. Verify the names:</p>
+      <p>Restart the browser completely – Firefox reads the Windows certificates only when it starts. Still warning? Run <b>Regenerate certificate for all Vhosts</b>, restart Apache, and verify the names:</p>
       <pre><code>core\apache2\bin\openssl.exe x509 -in core\apache2\server_certs\server.crt -noout -ext subjectAltName</code></pre>
       <p>If a domain sent HSTS before, clear it at <code>chrome://net-internals/#hsts</code>.</p>
       <h3>Path rules</h3>

@@ -20,6 +20,7 @@ uses
   default_config_vars,
   us_common_procedures,
   us_common_functions,
+  us_ssl_cert,
   are_servers_runable,
   about_form,
   windows,
@@ -1360,15 +1361,25 @@ begin
 end;
 
 procedure TMain.MMSS_regen_cert_vhostsClick(Sender: TObject);
+var
+  next_steps:string;
 begin
-    us_regenerate_cert_for_all_vhosts;  // Rebuild cert covering localhost + all vhost domains
+    If Not us_regenerate_cert_for_all_vhosts Then Exit;  // The failure was already shown
+
+    If us_local_ca_trusted Then
+      next_steps := 'Restart Apache. Browsers accept the new certificate right' + sLineBreak +
+                    'away: the winpacho certificate authority that signed it is'  + sLineBreak +
+                    'already trusted.'
+    Else
+      next_steps := 'Next steps:'                                                + sLineBreak +
+                    '1. Apache SSL > Trust certificate in Windows (confirm with Yes)' + sLineBreak +
+                    '2. Restart your browser completely'                         + sLineBreak +
+                    '3. Restart Apache';
+
     us_MessageDlg('Apache SSL',
-      'The server certificate was rebuilt to cover localhost'  + sLineBreak +
-      'and every Vhost domain in httpd-vhosts.conf.'           + sLineBreak + sLineBreak +
-      'Next steps:'                                            + sLineBreak +
-      '1. Apache SSL > Trust certificate in Windows (confirm with Yes)' + sLineBreak +
-      '2. Restart your browser completely'                     + sLineBreak +
-      '3. Restart Apache',
+      'The server certificate was reissued to cover localhost'  + sLineBreak +
+      'and every Vhost domain in httpd-vhosts.conf.'            + sLineBreak + sLineBreak +
+      next_steps,
       mtInformation,[mbOk],0);
 end;
 
@@ -1766,9 +1777,9 @@ If us_application_is_runable Then   // A draconian check. If a space found in pa
   ApplyGuiStyle;                    // Shape the window in the chosen look before it is shown
   ApplyDatabaseEngineName;         // Menus and buttons name the installed engine (us_opt.ini), not 'MySQL'
   CreateEngineSwitchMenuItem;       // Database menu: switch between MariaDB and MySQL
-  us_auto_generate_ssl_cert;        // First start: generate localhost certificate and enable SSL
+  us_auto_generate_ssl_cert;        // Issue a CA-signed certificate when missing, expired or self-signed (before 2.5.0)
 
-  //--- First interactive start: proactively offer to trust the certificate
+  //--- First interactive start: proactively offer to trust the local CA
   //    (asked once) instead of hiding it in Apache > Apache SSL.
   //    Skipped for command line and PC-Win start-up runs (no dialogs there).
   If (ParamCount = 0) Then us_offer_trust_ssl_cert_once;

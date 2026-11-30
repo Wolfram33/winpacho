@@ -16,6 +16,7 @@ uses
   default_config_vars,
   us_common_procedures,
   us_common_functions,
+  us_ssl_cert,
   vhost_config;
 
 type
@@ -154,8 +155,9 @@ begin
      //===Add to Windows hosts  file
      us_add_to_hosts_file(new_ServerName);                   // Add new host to hosts file
 
-     //===Rebuild the server certificate so its subjectAltName covers this
+     //===Reissue the server certificate so its subjectAltName covers this
      //   (and every other) vhost domain -> https://<domain> works too.
+     //   Signed by the local CA: once that is trusted, no new trust step.
      us_regenerate_cert_for_all_vhosts;
 
      us_offer_vhost_cert_trust('New Vhost created for ' + new_ServerName + '.');
