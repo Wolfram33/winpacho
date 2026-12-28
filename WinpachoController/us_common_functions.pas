@@ -16,6 +16,7 @@ uses
   JwaPsApi,
   windows,
   process,
+  Pipes,
   RegExpr,
   default_config_vars,
   Dialogs,
@@ -63,6 +64,8 @@ function MysqlServerReady(root_password:string):boolean;  // MySQL server is rea
 function us_get_mysql_password(): string;                 // Get MySQL password from file
 function us_get_new_pwd(old_pwd:string;var new_pwd:string): boolean; //Get password from user string
 
+function us_run_db_client(const exe_name:string; const params:array of string; out std_out, std_err:string):integer; // Runs mysql.exe/mysqladmin.exe as root, returns exit code and both outputs
+function us_db_client_error_hint(const std_err:string):string; // Text for the user after a failed us_run_db_client call
 function us_mysql_batch(mysql_str:string;var mysql_result_list:TStringList):boolean; //Runs SQL query on Server result returned in Tstringlist
 
 function us_valid_mysql_user_name(str:string):boolean;        // Test for valid format
@@ -1151,8 +1154,13 @@ function us_get_mysql_password(): string;
       AssignFile(myFile, USF_MYSQL_PWD); // Assign file handle
       Reset(myFile);                     // Open the file for reading
 
-       while not Eof(myFile) do           // Read to end of file
-         ReadLn(myFile, text);            // Read file contents line
+       // First line only, as Adminer's automatic login reads it: a blank
+       // line added by hand at the end must not turn into an empty password
+       If not Eof(myFile) Then
+        begin
+         ReadLn(myFile, text);
+         text := Trim(text);
+        end;
 
       CloseFile(myFile);                 // Close the file
     end;
@@ -1271,10 +1279,105 @@ function us_get_new_pwd(old_pwd:string;var new_pwd:string): boolean;
 {---End us_get_new_pwd -------------------------------------------------------}
 
 {=============================================================================
+us_run_db_client
+ Runs one of the engine's command line clients (mysql.exe, mysqladmin.exe) as
+ root against this installation's server and waits for it.
+ Input:  exe_name - client in core\mysql\bin
+         params   - what follows the connection parameters
+ Output: exit code of the client (0 = no error, -1 = could not be started),
+         std_out and std_err - what it wrote
+ Both pipes are emptied while the client runs: a result larger than the pipe
+ buffer would otherwise block it for good.
+ --no-defaults: a my.ini somewhere on the machine must not redirect the client.
+=============================================================================}
+function us_run_db_client(const exe_name:string; const params:array of string; out std_out, std_err:string):integer;
+const
+  CONNECT_TIMEOUT_SEC = '10';   // local server: answers at once or not at all
+var
+  AProcess: TProcess;
+  i:        Integer;
+
+  // Appends what a pipe holds right now, True if there was something
+  function drain(pipe: TInputPipeStream; var target: string): boolean;
+  var
+    chunk: String;
+    count: LongInt;
+  begin
+    drain := False;
+    while pipe.NumBytesAvailable > 0 do
+     begin
+       SetLength(chunk, pipe.NumBytesAvailable);
+       count := pipe.Read(chunk[1], Length(chunk));
+       if count <= 0 then Break;
+       target := target + Copy(chunk, 1, count);
+       drain  := True;
+     end;
+  end;
+
+begin
+  std_out := '';
+  std_err := '';
+  // Read again each time: a password file corrected by hand (see
+  // us_db_client_error_hint) works without restarting the controller
+  MY_PWD   := us_get_mysql_password();
+  AProcess := TProcess.Create(nil);
+  try
+    AProcess.Executable := US_MYSQL_BIN + '\' + exe_name;
+    AProcess.Parameters.Add('--no-defaults');
+    AProcess.Parameters.Add('--host=' + US_DB_HOST);
+    AProcess.Parameters.Add('--port=' + UENV_MYSQL_TCP_PORT);
+    AProcess.Parameters.Add('--connect-timeout=' + CONNECT_TIMEOUT_SEC);
+    AProcess.Parameters.Add('--user=root');
+    AProcess.Parameters.Add('--password=' + MY_PWD);
+    for i := Low(params) to High(params) do
+      AProcess.Parameters.Add(params[i]);
+    AProcess.Options := AProcess.Options + [poUsePipes, poNoConsole];
+    try
+      AProcess.Execute;
+      while AProcess.Running do
+        if not (drain(AProcess.Output, std_out) or drain(AProcess.Stderr, std_err)) then
+          Sleep(20);
+      drain(AProcess.Output, std_out);   // what was written just before the end
+      drain(AProcess.Stderr, std_err);
+      us_run_db_client := AProcess.ExitStatus;
+    except
+      on E: EProcess do                  // client missing or not startable
+       begin
+         std_err          := E.Message;
+         us_run_db_client := -1;
+       end;
+    end;
+  finally
+    AProcess.Free;
+  end;
+end;
+{--- End us_run_db_client ---------------------------------------------------}
+
+{=============================================================================
+us_db_client_error_hint
+ Text for the user after a failed us_run_db_client call: what the client
+ answered and where to look. The usual cause is a root password changed
+ outside the controller - then nothing the controller does as root works.
+=============================================================================}
+function us_db_client_error_hint(const std_err:string):string;
+begin
+  us_db_client_error_hint :=
+    'Answer of the server:' + sLineBreak + Trim(std_err) + sLineBreak + sLineBreak +
+    'On "Access denied" the root password saved by the controller' + sLineBreak +
+    '(htpasswd\mysql\passwd.txt) differs from the one on the server:' + sLineBreak +
+    'write the server''s root password into that file, or use' + sLineBreak +
+    US_MYMAR_TXT + ' > Restore default password (root).';
+end;
+{--- End us_db_client_error_hint --------------------------------------------}
+
+{=============================================================================
 us_mysql_batch
  Runs myql in batch mode.
  Input:  SQL statments (mysql_str) to run.
  Output: Results returned in mysql_result_list.
+         True when the client ran the statements without error. On failure
+         the list is emptied and the client's error message is shown - an
+         empty list alone would look like "no databases" (issue #11).
  Note 1: Uses: process and RegExpr
  Note 2: Buffers result of mysql.exe this can exceed 2K pipe
  Note 3: Using batch mode avoids a user having to install a driver.
@@ -1284,72 +1387,24 @@ us_mysql_batch
  In the above mysql_str = "show databases"
 =============================================================================}
 function us_mysql_batch(mysql_str:string;var mysql_result_list:TStringList):boolean;
-const
-  READ_BYTES = 2048;          // set buffer size
 var
-  sList:       TStringList;   // StringList
-  MemStream:   TMemoryStream; // Memory buffer
-  AProcess:    TProcess;      // Process handle object
-  NumBytes:    LongInt;       // Number of bytes
-  BytesRead:   LongInt;       // Bytes read
-
+  StdOut:   String;   // Result of mysql.exe
+  ErrText:  String;   // Error output of mysql.exe
 begin
-  BytesRead := 0;                    // Tracker
-  MemStream := TMemoryStream.Create; // Temp Memorystream - buffer output
-
-  //--Run command string.
-  AProcess := TProcess.Create(nil);   // Create new process
-
-  AProcess.Executable := US_MYSQL_BIN + '\mysql.exe';        // Path to MySQL exe
-  AProcess.Parameters.Add('--no-defaults');                  // Parameter no default file
-  AProcess.Parameters.Add('--host=' + US_DB_HOST);           // Parameter server e.g 127.0.0.1
-  AProcess.Parameters.Add('--port=' + UENV_MYSQL_TCP_PORT);  // Parameter mysql server port
-  AProcess.Parameters.Add('--user=root');                    // Parameter root user
-  AProcess.Parameters.Add('--password=' + MY_PWD);           // Parameter root user password
-  AProcess.Parameters.Add('--silent');                       // Set batch mode - remove formatting
-  AProcess.Parameters.Add('mysql');                          // Select database to use
-  AProcess.Parameters.Add('--execute="' + mysql_str + '"');  // SQL command/s to run
-
-  AProcess.Options := AProcess.Options + [poUsePipes];   // Note cannot use poWaitOnExit
-  AProcess.Options := AProcess.Options + [poNoConsole];  // Set option no console
-  AProcess.Execute;                                      // Run program
-
-  while AProcess.Running do
+  // --silent: batch mode without formatting; mysql: database to use
+  If us_run_db_client('mysql.exe', ['--silent', 'mysql', '--execute="' + mysql_str + '"'], StdOut, ErrText) = 0 Then
    begin
-    MemStream.SetSize(BytesRead + READ_BYTES);  // make sure we have enough memory space
-    NumBytes := AProcess.Output.Read((MemStream.Memory + BytesRead)^, READ_BYTES); // try reading it
-    if NumBytes > 0 then       // Data to read
-      Inc(BytesRead, NumBytes)
-    else                       // no data, wait 100 ms
-      Sleep(100);
-   end;
-
-   // read last part
-   repeat
-     MemStream.SetSize(BytesRead + READ_BYTES); // make sure we have enough memory space
-     NumBytes := AProcess.Output.Read((MemStream.Memory + BytesRead)^, READ_BYTES); // try reading it
-     if NumBytes > 0  then Inc(BytesRead, NumBytes); // Data to read
-   until NumBytes <= 0;
-
-   MemStream.SetSize(BytesRead);     // Set memory size to bytes actually read
-
-   sList := TStringList.Create;      // Create string list and
-   sList.LoadFromStream(MemStream);  // Load with data read
-
-   AProcess.Free;  // Free process
-   MemStream.Free; // Free memory buffer
-
-  //Set return status
-  If (sList.Count=0) Then
-   us_mysql_batch := False            // Failed to get result from MySQL server
+     us_mysql_batch         := True;    // Statements ran
+     mysql_result_list.Text := StdOut;
+   end
   Else
    begin
-     us_mysql_batch    := True;       // Result from MySQL server
-     mysql_result_list.Assign(sList); // Assign list
+     us_mysql_batch := False;           // Client or server refused
+     mysql_result_list.Clear;
+     us_MessageDlg(US_MYMAR_TXT + ' error',
+       'The ' + US_MYMAR_TXT + ' server did not carry out the request.' + sLineBreak + sLineBreak +
+       us_db_client_error_hint(ErrText), mtWarning, [mbOk], 0);
    end;
-
-   sList.Free;     // Release process
-
  end;
 {--- End us_mysql_batch -----------------------------------------------------}
  

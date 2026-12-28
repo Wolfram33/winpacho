@@ -147,8 +147,9 @@ begin
   mysql_str := 'SHOW GRANTS FOR ''' + user_name + '''@''localhost'';';  //Sql to list grants for user
 
   sList  := TStringList.Create;       // Create object
-  us_mysql_batch(mysql_str,sList);    // Run batch
-  grant_str := sList[sList.Count-1];  // Last line contains information required.
+  grant_str := '';                    // No grants known when the query fails
+  If us_mysql_batch(mysql_str,sList) and (sList.Count > 0) Then
+    grant_str := sList[sList.Count-1];  // Last line contains information required.
   sList.Free;                         // Remove from memory
 
   //--Set privileges check boxes
@@ -169,7 +170,10 @@ begin
      begin
        sList.Add(us_get_word(grant_str, '`')); // Split this at "`"
      end;
-   Ed_db_name.Text := sList[1];                // Second entry in list
+   If sList.Count > 1 Then
+     Ed_db_name.Text := sList[1]               // Second entry in list
+   Else
+     Ed_db_name.Text := '';                    // Grants could not be read
    sList.Free;                                 // Remove from memory
 
 end;

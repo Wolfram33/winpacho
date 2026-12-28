@@ -678,7 +678,9 @@ begin
 
   //-- MySQL Server
   MY_PWD            := us_get_mysql_password(); // MySQL password from file
-  US_DB_HOST        := 'localhost';             // MySQL host 127.0.0.1
+  // The address the server binds to (my.ini) and Adminer uses - the name
+  // localhost may resolve to ::1 first or to something else on some machines
+  US_DB_HOST        := '127.0.0.1';             // MySQL host
 
   //=== Perl Shebang
   US_SHEBANG             := '#!';               // #!

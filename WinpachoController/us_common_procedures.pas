@@ -1330,73 +1330,78 @@ end;
 
 
 {****************************************************************************
-Clean stop MySQL server - Stops MySQL program using a name and password
-If this fails a user is offered the choice to Kill MySQL server (unclean).
+Clean stop MySQL server - asks the server as root to shut down and waits
+until it has written its data and ended.
+
+Killing the process is the last resort and never happens on its own in the
+window: a server that was killed while it writes can leave damaged tables
+(issue #10). Two cases lead there:
+ - The server refuses the request (wrong root password in the password file,
+   no connection). The reason is shown; waiting would not help.
+ - The server accepted but is still busy after MY_CLEAN_STOP_WAIT_SEC. The
+   user may go on waiting as often as they like.
+Command line mode has nobody to ask and must not block scripts: it kills in
+both cases and says why.
+
 Global variables used:
   MY_EXE_NAME   - Exe name
-  USF_MYSQL_PWD      - Password file
+  MY_PWD        - Root password (from the password file)
 =============================================================================}
 procedure us_clean_stop_mysql_program;
+const
+  // A large buffer pool with many changed pages takes its time to flush;
+  // the user's timer [TIMERS] MY_StopSafetyTime applies when it is longer
+  MY_CLEAN_STOP_WAIT_SEC = 120;
 Var
- AProcess: TProcess;
- saftey_loop: Integer;
- Reply, BoxStyle: Integer;
-
- mysql_port: String;         //MySQL port
- pwdFile : TextFile;         // File containing mysql file
- mysql_pwd:  String;         //MySQL password
-
+ wait_sec, waited_ticks: Integer;
+ std_out, std_err, question: String;
+ accepted: Boolean;
 begin
-  if MysqlRunning() then
+  if not MysqlRunning() then Exit;
+
+  accepted := us_run_db_client('mysqladmin.exe', ['shutdown'], std_out, std_err) = 0;
+
+  wait_sec := MY_CLEAN_STOP_WAIT_SEC;
+  If USC_MY_StopSafetyTime > wait_sec Then wait_sec := USC_MY_StopSafetyTime;
+
+  waited_ticks := 0;
+  while MysqlRunning() do
    begin
-    mysql_port  := UENV_MYSQL_TCP_PORT; //Get port configured
-    saftey_loop :=0;
+     If accepted and (waited_ticks < wait_sec*10) Then
+      begin
+        Application.ProcessMessages; //allow message processing
+        sleep(100);
+        waited_ticks := waited_ticks + 1;
+        Continue;
+      end;
 
-    //Get PWD from file
-    AssignFile(pwdFile, USF_MYSQL_PWD);  // Text file handle
-    Reset(pwdFile);                      // Open file for reading
-    ReadLn(pwdFile, mysql_pwd);          // Read first line - get pid
-    CloseFile(pwdFile);                  // Close file
+     If accepted Then
+       question := US_MYMAR_TXT + ' is still writing its data after ' + IntToStr(wait_sec) + ' seconds.' + sLineBreak + sLineBreak +
+                   'No: go on waiting (recommended).' + sLineBreak +
+                   'Yes: kill the process. Tables can be damaged by this.'
+     Else
+       question := US_MYMAR_TXT + ' refused the clean shut-down.' + sLineBreak + sLineBreak +
+                   us_db_client_error_hint(std_err) + sLineBreak + sLineBreak +
+                   'No: leave ' + US_MYMAR_TXT + ' running (recommended).' + sLineBreak +
+                   'Yes: kill the process. Tables can be damaged by this.';
 
-   //--Run command string.
-  AProcess := TProcess.Create(nil);                          // Create new process
-
-  AProcess.Executable := US_MYSQL_BIN + '\mysqladmin.exe';   // Executable to run
-  AProcess.Parameters.Add('--port=' + mysql_port);           // Parameter mysql server port
-  AProcess.Parameters.Add('--user=root');                    // Parameter root user
-  AProcess.Parameters.Add('--password=' + mysql_pwd);        // Parameter root user password
-  AProcess.Parameters.Add('shutdown');                       // Parameter shutdown
-
-  AProcess.Options     := AProcess.Options + [poNoConsole];   // Set option no console
-  AProcess.Execute;                                           // Run command
-  AProcess.Free;                                              // Release process
-
-  Repeat                                          // Wait for MySQL server to stop
-    begin
-      Application.ProcessMessages; //allow message processing
-      sleep(100);
-      saftey_loop := saftey_loop +1;              // Increment counter
-      if saftey_loop > (USC_MY_StopSafetyTime*10) then
-       begin
-        If USC_CLI_MODE Then
-         begin
-          //Command line mode: no dialogs - force kill so scripts never block
-          cli_write_line('Unable to perform clean shut-down of '+US_MYMAR_TXT+': killing process');
-          us_kill_mysql_program;
-         end
+     If USC_CLI_MODE Then
+      begin
+        If accepted Then
+          cli_write_line(US_MYMAR_TXT+' still running '+IntToStr(wait_sec)+' s after the shut-down request: killing process')
         Else
-         begin
-          //Clean shutdown failed ask user if they want to use MySQL kill?
-          BoxStyle := MB_ICONQUESTION + MB_YESNO;
-          //Reply := Application.MessageBox(Pchar('Unable to perform clean shut-down. Kill process ), 'Kill MySQL', BoxStyle);
-          Reply := Application.MessageBox(Pchar('Unable to perform clean shut-down. Kill process' ),Pchar('Kill '+US_MYMAR_TXT), BoxStyle);
-          if Reply = IDYES then
-             us_kill_mysql_program;
-         end;
+          cli_write_line('Unable to perform clean shut-down of '+US_MYMAR_TXT+': '+Trim(std_err)+' - killing process');
+        us_kill_mysql_program;
         Break;
-       end;
-     end;
-   Until not MysqlRunning();
+      end;
+
+     If us_MessageDlg('Kill '+US_MYMAR_TXT+'?', question, mtWarning, [mbNo, mbYes], 0) = mrYes Then
+      begin
+        us_kill_mysql_program;
+        Break;
+      end;
+     If not accepted Then Break;   // left running
+     waited_ticks := 0;            // another round of waiting
    end;
 end;
 {--- End us_clean_stop_mysql_program ----------------------------------------}
