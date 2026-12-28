@@ -1395,7 +1395,8 @@ begin
         Break;
       end;
 
-     If us_MessageDlg('Kill '+US_MYMAR_TXT+'?', question, mtWarning, [mbNo, mbYes], 0) = mrYes Then
+     // No is preselected: neither Enter nor Esc nor closing the dialog kills
+     If us_MessageDlg('Kill '+US_MYMAR_TXT+'?', question, mtWarning, [mbYes, mbNo], 0, True) = mrYes Then
       begin
         us_kill_mysql_program;
         Break;

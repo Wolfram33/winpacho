@@ -41,6 +41,7 @@ type
     us_message:string;   // Formated string to display
     us_image:string;     // Name of image to display
     us_buttons:string;   // Name of buttons to display
+    us_default_no:boolean; // YesNo: No has the focus instead of Yes
   end;
 
 var
@@ -123,6 +124,7 @@ begin
 
      self.Btn_no.Visible:= True;
      self.Btn_yes.Visible:= True;
+     If us_default_no Then self.ActiveControl := Btn_no;
     end
    Else
     begin

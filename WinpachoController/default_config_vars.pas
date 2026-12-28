@@ -36,6 +36,7 @@ const
   //(since 2.4.0): the active one in core\mysql, the other in core\db_standby\<engine>
   DB_ENGINE_MARIADB = 'MariaDB';
   DB_ENGINE_MYSQL   = 'MySQL';
+  DB_DEFAULT_ROOT_PASSWORD = 'root';   // Root password both engines ship with
 
 Var
 

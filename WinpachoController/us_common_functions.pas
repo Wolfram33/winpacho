@@ -104,7 +104,7 @@ function EnumWindowsProc2(WHandle: HWND; LParM: LParam): LongBool;StdCall;Export
 function default_browser_ready():boolean; // Check default browser ready, uses above enumeration function
 
 //=== MESSAGE DIALOG ===
-function us_MessageDlg(aCaption:string; aMsg: string; DlgType: TMsgDlgType; Buttons: TMsgDlgButtons; HelpCtx: Longint): Integer;
+function us_MessageDlg(aCaption:string; aMsg: string; DlgType: TMsgDlgType; Buttons: TMsgDlgButtons; HelpCtx: Longint; DefaultNo: Boolean = False): Integer;
 
 //=== COMMAND LINE CONTROL ===
 procedure cli_write_line(msg:string);  // Write one line to the calling console (command line mode)
@@ -1282,9 +1282,10 @@ function us_get_new_pwd(old_pwd:string;var new_pwd:string): boolean;
 {---End us_get_new_pwd -------------------------------------------------------}
 
 {=============================================================================
-us_run_db_client
+run_db_client_as
  Runs one of the engine's command line clients (mysql.exe, mysqladmin.exe) as
- root against this installation's server and waits for it.
+ root with the given password against this installation's server and waits
+ for it.
  Input:  exe_name - client in core\mysql\bin
          params   - what follows the connection parameters
  Output: exit code of the client (0 = no error, -1 = could not be started),
@@ -1293,7 +1294,7 @@ us_run_db_client
  buffer would otherwise block it for good.
  --no-defaults: a my.ini somewhere on the machine must not redirect the client.
 =============================================================================}
-function us_run_db_client(const exe_name:string; const params:array of string; out std_out, std_err:string):integer;
+function run_db_client_as(const root_password, exe_name:string; const params:array of string; out std_out, std_err:string):integer;
 const
   CONNECT_TIMEOUT_SEC = '10';   // local server: answers at once or not at all
 var
@@ -1320,9 +1321,6 @@ var
 begin
   std_out := '';
   std_err := '';
-  // Read again each time: a password file corrected by hand (see
-  // us_db_client_error_hint) works without restarting the controller
-  MY_PWD   := us_get_mysql_password();
   AProcess := TProcess.Create(nil);
   try
     AProcess.Executable := US_MYSQL_BIN + '\' + exe_name;
@@ -1331,7 +1329,7 @@ begin
     AProcess.Parameters.Add('--port=' + UENV_MYSQL_TCP_PORT);
     AProcess.Parameters.Add('--connect-timeout=' + CONNECT_TIMEOUT_SEC);
     AProcess.Parameters.Add('--user=root');
-    AProcess.Parameters.Add('--password=' + MY_PWD);
+    AProcess.Parameters.Add('--password=' + root_password);
     for i := Low(params) to High(params) do
       AProcess.Parameters.Add(params[i]);
     AProcess.Options := AProcess.Options + [poUsePipes, poNoConsole];
@@ -1342,17 +1340,46 @@ begin
           Sleep(20);
       drain(AProcess.Output, std_out);   // what was written just before the end
       drain(AProcess.Stderr, std_err);
-      us_run_db_client := AProcess.ExitStatus;
+      run_db_client_as := AProcess.ExitStatus;
     except
       on E: EProcess do                  // client missing or not startable
        begin
          std_err          := E.Message;
-         us_run_db_client := -1;
+         run_db_client_as := -1;
        end;
     end;
   finally
     AProcess.Free;
   end;
+end;
+{--- End run_db_client_as ---------------------------------------------------}
+
+{=============================================================================
+us_run_db_client
+ run_db_client_as with the root password from the password file. The file is
+ read again each time: one corrected by hand works without restarting the
+ controller.
+
+ The file can be out of step with the server - carried along from an older
+ installation, while the server still has the password it ships with (issue
+ #11). So after "Access denied" the shipped password is tried once; when the
+ server accepts it, it is written to the file, which Adminer's automatic
+ login reads as well, and the call counts as successful.
+=============================================================================}
+function us_run_db_client(const exe_name:string; const params:array of string; out std_out, std_err:string):integer;
+var
+  retry_out, retry_err: string;
+begin
+  MY_PWD := us_get_mysql_password();
+  us_run_db_client := run_db_client_as(MY_PWD, exe_name, params, std_out, std_err);
+  If (us_run_db_client = 0) or (MY_PWD = DB_DEFAULT_ROOT_PASSWORD) or (Pos('Access denied', std_err) = 0) Then Exit;
+
+  If run_db_client_as(DB_DEFAULT_ROOT_PASSWORD, exe_name, params, retry_out, retry_err) <> 0 Then Exit;
+  us_save_mysql_password(DB_DEFAULT_ROOT_PASSWORD);
+  MY_PWD  := DB_DEFAULT_ROOT_PASSWORD;
+  std_out := retry_out;
+  std_err := retry_err;
+  us_run_db_client := 0;
 end;
 {--- End us_run_db_client ---------------------------------------------------}
 
@@ -2499,7 +2526,7 @@ begin
 end;
 {--- End cli_write_line ----------------------------------------------}
 
-function us_MessageDlg(aCaption:string; aMsg: string; DlgType: TMsgDlgType; Buttons: TMsgDlgButtons; HelpCtx: Longint): Integer;
+function us_MessageDlg(aCaption:string; aMsg: string; DlgType: TMsgDlgType; Buttons: TMsgDlgButtons; HelpCtx: Longint; DefaultNo: Boolean = False): Integer;
 var
   new_form: Tus_message_dlg;
 begin
@@ -2525,6 +2552,7 @@ begin
 
   If buttons =[mbOK]        Then new_form.us_buttons := 'Ok';   // Name of buttons to display
   If buttons =[mbYes, mbNo] Then new_form.us_buttons := 'YesNo';
+  new_form.us_default_no := DefaultNo;  // Questions where Yes does damage: Enter must not say Yes
 
   us_MessageDlg :=  new_form.ShowModal; //Display form and return result from form
 end;

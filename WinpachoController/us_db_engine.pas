@@ -50,7 +50,6 @@ uses
 const
   STANDBY_DIR           = '\core\db_standby';            // below UniConPath
   STANDBY_PWD_FILE      = 'standby_root_password.txt';   // in the standby folder
-  DEFAULT_ROOT_PASSWORD = 'root';                        // password the engines ship with
   ENGINE_SERVER_EXE     = '\bin\mysqld_z.exe';           // server exe name of both modules
 
 function us_db_standby_engine: string;
@@ -208,7 +207,7 @@ begin
   new_pwd := US_MYSQL + '\' + STANDBY_PWD_FILE;
   write_error := '';
   if not FileExists(new_pwd) then
-    pwd := DEFAULT_ROOT_PASSWORD
+    pwd := DB_DEFAULT_ROOT_PASSWORD
   else if not read_password_file(new_pwd, pwd) then
   begin
     AMessage := 'Warning: the root password of ' + new_engine + ' could not be read from' + sLineBreak +
