@@ -1202,7 +1202,14 @@ function us_get_new_pwd(old_pwd:string;var new_pwd:string): boolean;
 
   //Set text to use
   pwd_title   := US_MYMAR_TXT+' root password - current value '+ old_pwd;
-  pwd_text    := ' Enter new '+US_MYMAR_TXT+' root password or press cancel:';
+  // Said here because nothing else does: what Cancel means, who needs the
+  // password, and that it is not a per-engine setting
+  pwd_text    := ' Enter the new '+US_MYMAR_TXT+' root password.' + sLineBreak + sLineBreak +
+                 ' Cancel keeps the current one: ' + old_pwd + sLineBreak +
+                 ' Adminer logs in with it by itself; your own apps and scripts' + sLineBreak +
+                 ' need it in their database settings.' + sLineBreak +
+                 ' The other database engine gets the same password when you' + sLineBreak +
+                 ' switch to it.';
   s1 := ' Invalid password! ';
   s3 := sLineBreak + sLineBreak +' Please enter a valid password or press cancel:';
 
@@ -1274,6 +1281,13 @@ function us_get_new_pwd(old_pwd:string;var new_pwd:string): boolean;
       begin
         valid_input := True;     // User cancelled - valid input
         have_pwd    := False;    // No new pwd
+        pwd_text := 'Nothing was changed: the '+US_MYMAR_TXT+' root password is still ' + old_pwd + '.' + sLineBreak + sLineBreak +
+                    'Change it at any time: '+US_MYMAR_TXT+' > Change '+US_MYMAR_TXT+' password.';
+        If old_pwd = DB_DEFAULT_ROOT_PASSWORD Then
+          pwd_text := pwd_text + sLineBreak + sLineBreak +
+                      'This is the password every winpacho is shipped with. That is fine on' + sLineBreak +
+                      'a development PC; winpacho asks again at each start while it is in use.';
+        us_MessageDlg(US_MYMAR_TXT+' Info', pwd_text, mtInformation,[mbOk],0);
       end;
     end;
 
@@ -1380,6 +1394,17 @@ begin
   std_out := retry_out;
   std_err := retry_err;
   us_run_db_client := 0;
+  // Said once - the file is right from now on: apps set up with the password
+  // from the file would otherwise fail without anybody knowing why
+  us_MessageDlg(US_MYMAR_TXT + ' root password',
+    'The root password saved by the controller did not match the ' + US_MYMAR_TXT + ' server.' + sLineBreak + sLineBreak +
+    'The server uses the password every winpacho is shipped with: ' + DB_DEFAULT_ROOT_PASSWORD + sLineBreak +
+    'This happens after an update that kept the old password file but' + sLineBreak +
+    'brought a new database folder. The file was corrected:' + sLineBreak +
+    USF_MYSQL_PWD + sLineBreak + sLineBreak +
+    'Apps and scripts that log in as root need this password now. To use' + sLineBreak +
+    'your old one again: ' + US_MYMAR_TXT + ' > Change ' + US_MYMAR_TXT + ' password.',
+    mtInformation, [mbOk], 0);
 end;
 {--- End us_run_db_client ---------------------------------------------------}
 

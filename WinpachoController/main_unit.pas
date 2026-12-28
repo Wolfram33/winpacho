@@ -1795,16 +1795,14 @@ If us_application_is_runable Then   // A draconian check. If a space found in pa
 
    //---Set MySQL password if root password detected
    If DirectoryExists(US_MYSQL)           // Check MySQL installed
-    and (us_get_mysql_password()= 'root') // Check new password not already set
+    and (us_get_mysql_password()= DB_DEFAULT_ROOT_PASSWORD) // Check new password not already set
     and (USC_NAG_USER)                    // Check user wants tobe reminded
     and MySqlPortFree                     // Check port is free to use
     and Not MySqlRunning                  // Cannot change password if running
    Then
     begin  // Set new root password or allow user to cancel
-      If us_get_new_pwd(MY_PWD,new_mysql_pwd) Then   // Get new password. If set change password.
-        mysql_change_root_password(new_mysql_pwd)    // Change existing password
-      Else
-         us_MessageDlg(US_MYMAR_TXT+' Info','Cancel clicked: No action taken', mtcustom,[mbOk],0); //Display information message
+      If us_get_new_pwd(MY_PWD,new_mysql_pwd) Then   // Get new password; says itself what Cancel left as it is
+        mysql_change_root_password(new_mysql_pwd);   // Change existing password
     end;
 
   us_set_icon_and_hover_text;      // Set icon displayed and hover text based on ServerType in config file
@@ -2112,10 +2110,8 @@ var
  new_mysql_pwd:string;        // New root password to create
 begin
  new_mysql_pwd:= '';
- If us_get_new_pwd(MY_PWD,new_mysql_pwd) Then   // Get new password. If set change password.
-   mysql_change_root_password(new_mysql_pwd)    // Change existing password
- Else
-   us_MessageDlg(US_MYMAR_TXT+' Info','Cancel clicked: No action taken', mtcustom,[mbOk],0); //Display information message
+ If us_get_new_pwd(MY_PWD,new_mysql_pwd) Then   // Get new password; says itself what Cancel left as it is
+   mysql_change_root_password(new_mysql_pwd);   // Change existing password
 end;
 
 procedure TMain.MMS_mysql_create_userClick(Sender: TObject);
