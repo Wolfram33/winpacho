@@ -636,6 +636,57 @@ end;
 
 
 {********************************************************************
+ us_installed_vcruntime:
+ Installed x64 VC++ runtime as major/minor plus a text for dialogs.
+ Two sources are read and the newer one wins, because either can lag:
+ the registry key of the redistributable installer (64-bit view)
+ HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64
+ (Microsoft's documented way to detect the redist; missing or stale
+ when the runtime came onto the PC another way) and the file version
+ of System32\vcruntime140.dll. 0.0 and "not installed" when both fail.
+********************************************************************}
+function us_installed_vcruntime(var major:integer; var minor:integer):string;
+var
+  dll_major :integer;
+  dll_minor :integer;
+  Reg       :TRegistry;
+begin
+ major  := 0;
+ minor  := 0;
+ Result := 'not installed';
+ Reg := TRegistry.Create(KEY_READ);
+ try
+   Reg.RootKey := HKEY_LOCAL_MACHINE;
+   If Reg.OpenKeyReadOnly('SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64') Then
+    begin
+      try
+        major  := Reg.ReadInteger('Major');
+        minor  := Reg.ReadInteger('Minor');
+        Result := IntToStr(major)+'.'+IntToStr(minor);
+      except
+        //Unreadable values: keep defaults, the DLL version decides
+        major := 0;
+        minor := 0;
+      end;
+    end;
+ finally
+   Reg.Free;
+ end;
+
+ dll_major := 0;
+ dll_minor := 0;
+ If us_vcruntime_dll_version(dll_major,dll_minor) and
+    ((dll_major > major) or ((dll_major = major) and (dll_minor > minor))) Then
+  begin
+    major  := dll_major;
+    minor  := dll_minor;
+    Result := IntToStr(major)+'.'+IntToStr(minor)+' (from vcruntime140.dll)';
+  end;
+end;
+{--- End us_installed_vcruntime ------------------------------------}
+
+
+{********************************************************************
  us_warn_if_vcruntime_too_old:
  Apache Lounge and windows.php.net builds require a minimum version of
  the Microsoft Visual C++ runtime. With an older runtime Apache either
@@ -651,17 +702,14 @@ end;
  (e.g. php85=14.44), so future builds can raise the bar without a
  code change; php85 has a built-in default of 14.44.
 
- Installed version is read from the registry (64-bit view):
- HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64
- Despite the "VisualStudio" path the key is written by the standalone
- redistributable installer too - it is Microsoft's documented way to
- detect the installed redist. If the key is absent the file version
- of System32\vcruntime140.dll is used as fallback; only when both
- sources fail is the runtime reported as not installed.
+ Answering No is remembered in us_user.ini for this pair of required
+ and installed version: the warning comes back only when one of the
+ two changes (issue #12 - it used to appear at every Apache start).
 ********************************************************************}
 procedure us_warn_if_vcruntime_too_old(php_sel:string);
 const
   REDIST_URL = 'https://aka.ms/vc14/vc_redist.x64.exe'; // Always the latest 14.x redist
+  DECLINED_KEY = 'warning_declined';                    // us_user.ini [VCRUNTIME]: "required/installed" the user said No to
 var
   ap_req     :string;    // Required version for Apache e.g. 14.51
   php_req    :string;    // Required version for the selected PHP e.g. 14.44
@@ -679,7 +727,7 @@ var
   have_str   :string;    // Installed version as text for the dialog
   ver_txt    :string;    // PHP version for display e.g. 8.5
   who_txt    :string;    // "Apache", "PHP 8.5" or both
-  Reg        :TRegistry;
+  declined   :string;    // Required/installed pair, remembered after a No
   str        :string;
 begin
  //--Minimum runtime for the Apache build (config only)
@@ -697,34 +745,7 @@ begin
 
  If not (ap_known or php_known) Then Exit;            // No requirement known
 
- //--Installed x64 VC++ runtime from the registry
- have_major := 0;
- have_minor := 0;
- have_str   := 'not installed';
- Reg := TRegistry.Create(KEY_READ);
- try
-   Reg.RootKey := HKEY_LOCAL_MACHINE;
-   If Reg.OpenKeyReadOnly('SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64') Then
-    begin
-      try
-        have_major := Reg.ReadInteger('Major');
-        have_minor := Reg.ReadInteger('Minor');
-        have_str   := IntToStr(have_major)+'.'+IntToStr(have_minor);
-      except
-        //Unreadable values: keep defaults, treated as not installed
-      end;
-    end;
- finally
-   Reg.Free;
- end;
-
- //--Registry key absent: the runtime may still exist (deployed without the
- //  official installer) - fall back to the DLL file version in System32
- If have_str = 'not installed' Then
-  begin
-    If us_vcruntime_dll_version(have_major,have_minor) Then
-      have_str := IntToStr(have_major)+'.'+IntToStr(have_minor)+' (from vcruntime140.dll)';
-  end;
+ have_str := us_installed_vcruntime(have_major,have_minor);
 
  //--Which requirements does the installed runtime miss?
  ap_short  := ap_known and ((have_major < ap_major) or
@@ -758,6 +779,10 @@ begin
     required := php_req;
   end;
 
+ //--Already answered with No for exactly this state: do not ask again
+ declined := required+'/'+have_str;
+ If us_ini_get(USF_US_USER_INI,'VCRUNTIME',DECLINED_KEY) = declined Then Exit;
+
  str :=       who_txt+' requires the Microsoft Visual C++ runtime '+required+' or newer.'+ sLineBreak;
  str := str + 'Installed on this PC: '+have_str+'.'+ sLineBreak + sLineBreak;
  str := str + 'With the old runtime Apache does not start or stops with'+ sLineBreak;
@@ -766,10 +791,14 @@ begin
  str := str + REDIST_URL + sLineBreak;
  str := str + 'It updates in place - nothing needs to be uninstalled.'+ sLineBreak;
  str := str + 'Afterwards start Apache again.'+ sLineBreak + sLineBreak;
- str := str + 'Open the download in your browser now?';
+ str := str + 'Open the download in your browser now?'+ sLineBreak;
+ str := str + 'No: winpacho does not ask again until the required or the'+ sLineBreak;
+ str := str + 'installed version changes.';
 
  If us_MessageDlg('Visual C++ runtime too old for '+who_txt, str, mtWarning,[mbYes,mbNo],0) = mrYes Then
-   browser_display_url(REDIST_URL);   // Download starts in the default browser
+   browser_display_url(REDIST_URL)    // Download starts in the default browser
+ Else
+   us_ini_set(USF_US_USER_INI,'VCRUNTIME',DECLINED_KEY,declined);
 end;
 {--- End us_warn_if_vcruntime_too_old ------------------------------}
 
