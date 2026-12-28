@@ -9,10 +9,12 @@ unit us_db_engine;
 '# engine waits complete - binaries, my.ini, data folder - in
 '# core\db_standby\<engine> (mariadb or mysql). Switching swaps the two folders
 '# by renaming them, so the engines never share a file: their data formats are
-'# incompatible, and each keeps its own databases, users and root password.
+'# incompatible, and each keeps its own databases and users.
 '# The root password file htpasswd\mysql\passwd.txt belongs to the active
 '# engine; the waiting one keeps its password in standby_root_password.txt
-'# inside its folder.
+'# inside its folder. After a switch the caller (TMain.SwitchDatabaseEngine)
+'# gives the new engine the root password of the old one, so both end up
+'# with the same.
 '#############################################################################}
 
 {$mode objfpc}{$H+}

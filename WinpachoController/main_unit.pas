@@ -2365,7 +2365,9 @@ begin
          '- ' + other + ' takes its place in core\mysql, on the same port ' + UENV_MYSQL_TCP_PORT + '.' + sLineBreak +
          '  Apps, Adminer and PHP (mysqli, PDO) connect to it as before.' + sLineBreak + sLineBreak +
          'The two engines cannot read each other''s data folder, so each one has' + sLineBreak +
-         'its own databases, users and root password. To take databases along:' + sLineBreak +
+         'its own databases and users. The root password comes along: ' + other + sLineBreak +
+         'is started once and gets the root password of ' + US_MYMAR_TXT + '.' + sLineBreak +
+         'To take databases along:' + sLineBreak +
          US_MYMAR_TXT + ' > Database backup now, then after the switch ' + other + ' > Database' + sLineBreak +
          'restore. Restricted users need to be created again in ' + other + '.' + sLineBreak + sLineBreak +
          'When to choose MySQL: the live server of your app (web hosting) runs MySQL,' + sLineBreak +
@@ -2386,16 +2388,31 @@ end;
 function TMain.SwitchDatabaseEngine: Boolean;
 var
   msg, str: string;
+  old_engine, old_pwd: string;
 begin
+  old_engine := US_MYMAR_TXT;
+  old_pwd    := us_get_mysql_password();
   Result := us_db_switch_engine(msg);
   if not Result then
   begin
     us_MessageDlg('Database engine not switched', msg, mtWarning, [mbOk], 0);
     Exit;
   end;
+  // One root password for both engines: apps, scripts and Adminer logins
+  // keep working after the switch without being set up a second time.
+  // Not after a warning about the password file - the password of the new
+  // engine is unknown then, and changing it needs the old one.
+  if (msg = '') and (MY_PWD <> old_pwd) and us_valid_mysql_password(old_pwd) then
+    mysql_change_root_password(old_pwd);   // starts the new engine once, reports the outcome, stops it
   str := US_MYMAR_TXT + ' is the active database engine now (folder core\mysql).' + sLineBreak +
-         'Start it with the button Start ' + US_MYMAR_TXT + '. Its root password is the one it' + sLineBreak +
-         'had when it was last active (as shipped: root).' + sLineBreak +
+         'Start it with the button Start ' + US_MYMAR_TXT + '. ';
+  if MY_PWD = old_pwd then
+    str := str + 'Its root password is the same as' + sLineBreak + 'for ' + old_engine + '.' + sLineBreak
+  else
+    str := str + 'Its root password is NOT the one of' + sLineBreak +
+           old_engine + ': it is the one it had when it was last active (as shipped: root).' + sLineBreak +
+           'Set it with ' + US_MYMAR_TXT + ' > Change ' + US_MYMAR_TXT + ' root password.' + sLineBreak;
+  str := str +
          'Switch back at any time: ' + US_MYMAR_TXT + ' > Switch database engine to ' + us_db_standby_engine + '.';
   if msg <> '' then str := str + sLineBreak + sLineBreak + msg;   // warning about the password file
   us_MessageDlg('Database engine switched', str, mtInformation, [mbOk], 0);

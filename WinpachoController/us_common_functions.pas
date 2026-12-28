@@ -1159,6 +1159,9 @@ function us_get_mysql_password(): string;
        If not Eof(myFile) Then
         begin
          ReadLn(myFile, text);
+         // An editor may have saved the file as UTF-8 with byte order mark:
+         // those three bytes are not part of the password
+         If Copy(text, 1, 3) = #$EF#$BB#$BF Then Delete(text, 1, 3);
          text := Trim(text);
         end;
 

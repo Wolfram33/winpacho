@@ -381,7 +381,7 @@ var
   vhosts, outFile, portable :TStringList;
   dlg  :TSaveDialog;
   i    :integer;
-  str  :string;
+  str, ca_file :string;
 begin
   vhosts   := TStringList.Create;
   outFile  := TStringList.Create;
@@ -414,6 +414,8 @@ begin
     outFile.Add('# httpd-vhosts.conf are not; the import writes fresh blocks.');
     outFile.Add('# ${US_ROOTF}/vhosts/<name> is a folder inside the winpacho folder: its files');
     outFile.Add('# are NOT in this list - copy that vhosts\<name> folder yourself.');
+    outFile.Add('# The file with the same name ending in .ca.pem belongs to this list: the');
+    outFile.Add('# certificate authority. Kept next to the list, the import takes it over.');
     for i:=0 to vhosts.Count-1 do
       begin
         outFile.Add(vhosts.Names[i] + #9 + vhosts.ValueFromIndex[i]);
@@ -437,6 +439,12 @@ begin
     str := IntToStr(vhosts.Count) + ' Vhost(s) saved to' + sLineBreak + dlg.FileName + sLineBreak + sLineBreak +
            'Next step in a new winpacho version: Apache > Apache Vhosts >' + sLineBreak +
            'Import Vhosts and choose this file.';
+    If us_export_local_ca(dlg.FileName, ca_file) Then
+      str := str + sLineBreak + sLineBreak +
+             'Saved next to it: ' + ExtractFileName(ca_file) + ' - the certificate authority' + sLineBreak +
+             'of this installation. Keep the two files in one folder: the import then' + sLineBreak +
+             'takes it over, and browsers show https pages as secure without a new' + sLineBreak +
+             'trust step. It holds a private key: do not pass it on.';
     If LowerCase(Copy(ExpandFileName(dlg.FileName),1,Length(UniConPath)+1)) = LowerCase(UniConPath+'\') Then
       str := str + sLineBreak + sLineBreak +
              'Note: the file lies inside the winpacho folder. If you replace or' + sLineBreak +
@@ -468,6 +476,7 @@ var
   preview                     :TStringList;   // "host  ->  folder" for the confirmation
   i, sp                       :integer;
   line, host, root, str       :string;
+  ca_note                     :string;
   doc_root, dir_path, folder_path, reason :string;
   include_ok                  :boolean;
   folder_was_missing          :boolean;
@@ -586,6 +595,7 @@ begin
       end;
     us_add_many_to_hosts_file(names);   // One write - one UAC prompt
 
+    us_adopt_exported_ca(dlg.FileName, ca_note);   // Before the certificate is reissued: it is signed by this CA
     us_regenerate_cert_for_all_vhosts;
     us_offer_vhost_cert_trust(IntToStr(names.Count) + ' Vhost(s) imported.');
 
@@ -598,6 +608,7 @@ begin
              'the vhosts folder of the old winpacho installation into them:' + sLineBreak +
              list_text(emptyFolders);
     If Not include_ok Then str := str + sLineBreak + us_vhost_include_warning + sLineBreak;
+    If ca_note <> '' Then str := str + sLineBreak + ca_note + sLineBreak;
     str := str + sLineBreak + 'Restart Apache for the Vhosts to take effect.';
     us_MessageDlg('Import Vhosts', str, mtInformation,[mbOk],0);
   finally

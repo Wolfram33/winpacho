@@ -30,6 +30,8 @@ function  us_local_ca_trusted: boolean;                  // Local CA is in the W
 procedure us_trust_ssl_cert;                             // Add the local CA to the Windows user certificate store
 procedure us_offer_trust_ssl_cert_once;                  // Interactive start: offer to trust the local CA (asked once)
 procedure us_offer_vhost_cert_trust(const intro:string); // After adding vhosts: ask only while the CA is untrusted
+function  us_export_local_ca(const list_file:string; out ca_file:string): boolean;  // Vhost export: save the CA next to the list
+function  us_adopt_exported_ca(const list_file:string; out note:string): boolean;   // Vhost import: take over the CA saved next to the list
 
 implementation
 
@@ -48,6 +50,16 @@ const
   // New key: installations before 2.5.0 already answered the old
   // TrustCertPromptDone question for their self-signed certificate.
   TRUST_PROMPT_KEY = 'LocalCaTrustPromptDone';
+  // The CA travels with the Vhost list (winpacho-vhosts.txt -> winpacho-vhosts.ca.pem):
+  // certificate and private key in one PEM file
+  CA_EXPORT_EXT    = '.ca.pem';
+  CA_IMPORT_CERT   = 'ca-import.crt';
+  CA_IMPORT_KEY    = 'ca-import.key';
+  MAX_CA_PEM_LINES = 400;       // Certificate plus key are about 70 lines: more is another file
+  PEM_CERT_BEGIN   = '-----BEGIN CERTIFICATE-----';
+  PEM_CERT_END     = '-----END CERTIFICATE-----';
+  PEM_KEY_BEGIN    = '-----BEGIN PRIVATE KEY-----';
+  PEM_KEY_END      = '-----END PRIVATE KEY-----';
 
 { Full path of a file in the Apache server_certs folder }
 function cert_path(const file_name:string): string;
@@ -273,28 +285,35 @@ begin
   Result := issue_server_cert(vhost_san_list);
 end;
 
-{ SHA-1 thumbprint of the local CA as Windows shows it (hex, no colons) }
-function ca_thumbprint: string;
+{ SHA-1 thumbprint of a certificate in server_certs as Windows shows it
+  (hex, no colons) }
+function cert_thumbprint(const cert_name:string): string;
 var
   output :string;
   p      :integer;
 begin
   Result := '';
-  If Not run_openssl(['x509', '-in', CA_CERT_NAME, '-noout', '-fingerprint', '-sha1'], output) Then Exit;
+  If Not run_openssl(['x509', '-in', cert_name, '-noout', '-fingerprint', '-sha1'], output) Then Exit;
   p := Pos('=', output);                           // "sha1 Fingerprint=8D:B9:..."
   If p = 0 Then Exit;
   Result := StringReplace(Trim(Copy(output, p+1, Length(output))), ':', '', [rfReplaceAll]);
 end;
 
-function us_local_ca_trusted: boolean;
+{ A certificate in server_certs is in the Windows user Root store }
+function cert_trusted(const cert_name:string): boolean;
 var
   thumb, output :string;
 begin
   Result := False;
-  If Not FileExists(cert_path(CA_CERT_NAME)) Then Exit;
-  thumb := ca_thumbprint;
+  If Not FileExists(cert_path(cert_name)) Then Exit;
+  thumb := cert_thumbprint(cert_name);
   If thumb = '' Then Exit;
   Result := run_hidden('certutil', ['-user', '-store', 'Root', thumb], output) = 0;
+end;
+
+function us_local_ca_trusted: boolean;
+begin
+  Result := cert_trusted(CA_CERT_NAME);
 end;
 
 { Add the local CA to the certificate store of the current user (no admin
@@ -342,6 +361,9 @@ begin
     'winpacho https page as secure - also Vhosts you create later.' + sLineBreak +
     'Windows asks for a final confirmation; afterwards restart your' + sLineBreak +
     'browser completely and restart Apache.' + sLineBreak + sLineBreak +
+    'Moving from an older winpacho with an exported Vhost list? Answer No' + sLineBreak +
+    'and import it (Apache > Apache Vhosts > Import Vhosts): the certificate' + sLineBreak +
+    'authority you trusted there comes along, nothing to trust again.' + sLineBreak + sLineBreak +
     'You can also do this any time later via menu:' + sLineBreak +
     'Apache > Apache SSL > Trust certificate in Windows',
     mtConfirmation,[mbYes,mbNo],0) = mrYes Then
@@ -360,6 +382,146 @@ begin
     '(Also available later: Apache > Apache SSL > Trust certificate in Windows.)',
     mtConfirmation,[mbYes,mbNo],0) = mrYes Then
       us_trust_ssl_cert;
+end;
+
+{ Lines from begin_mark to end_mark (inclusive) of a PEM file; empty when
+  the block is missing or not closed }
+procedure pem_block(source:TStringList; const begin_mark, end_mark:string; block:TStringList);
+var
+  i      :integer;
+  inside :boolean;
+begin
+  block.Clear;
+  inside := False;
+  for i:=0 to source.Count-1 do
+   begin
+     If Trim(source[i]) = begin_mark Then inside := True;
+     If inside Then block.Add(Trim(source[i]));
+     If inside and (Trim(source[i]) = end_mark) Then Exit;
+   end;
+  block.Clear;  // Never closed
+end;
+
+{ Vhost export: the local CA (certificate and private key) is saved next to
+  the Vhost list, so the next installation can go on signing with the CA the
+  browsers trust already. False when there is no usable CA or the file could
+  not be written - the list itself is complete without it. }
+function us_export_local_ca(const list_file:string; out ca_file:string): boolean;
+var
+  pem, part :TStringList;
+begin
+  Result  := False;
+  ca_file := ChangeFileExt(list_file, CA_EXPORT_EXT);
+  If Not local_ca_usable Then Exit;
+  pem  := TStringList.Create;
+  part := TStringList.Create;
+  try
+    try
+      pem.LoadFromFile(cert_path(CA_CERT_NAME));
+      part.LoadFromFile(cert_path(CA_KEY_NAME));
+      pem.AddStrings(part);
+      pem.SaveToFile(ca_file);
+      Result := True;
+    except
+      on E: Exception do
+        show_cert_error('The certificate authority could not be saved to' + sLineBreak + ca_file + '.', E.Message);
+    end;
+  finally
+    part.Free;
+    pem.Free;
+  end;
+end;
+
+{ The CA in ca-import.crt/.key may replace the local one: it is a winpacho CA
+  valid for 30 more days, its key belongs to it, and Windows trusts it
+  already. Only then does taking it over save the trust step - and it never
+  makes Windows trust anything new. '' when usable, otherwise the reason. }
+function imported_ca_problem: string;
+var
+  output, cert_pubkey, key_pubkey :string;
+begin
+  If Not run_openssl(['x509', '-in', CA_IMPORT_CERT, '-noout', '-subject', '-ext', 'basicConstraints'], output)
+     or (Pos('winpacho Local CA', output) = 0) or (Pos('CA:TRUE', output) = 0) Then
+    Exit('it is not a winpacho certificate authority');
+  If Not run_openssl(['x509', '-in', CA_IMPORT_CERT, '-noout', '-checkend', CA_RENEW_SECONDS], output) Then
+    Exit('it has expired or expires within 30 days');
+  If Not run_openssl(['x509', '-in', CA_IMPORT_CERT, '-noout', '-pubkey'], cert_pubkey)
+     or Not run_openssl(['pkey', '-in', CA_IMPORT_KEY, '-pubout'], key_pubkey)
+     or (Trim(cert_pubkey) <> Trim(key_pubkey)) Then
+    Exit('its private key does not belong to its certificate');
+  If Not cert_trusted(CA_IMPORT_CERT) Then
+    Exit('Windows does not trust it for this user (another PC or Windows account)');
+  Result := '';
+end;
+
+{ Vhost import: when the file saved by us_export_local_ca lies next to the
+  list and holds a CA this Windows user trusts already, it replaces the local
+  CA. The caller reissues the server certificate afterwards. True when the CA
+  was taken over; note tells the user what happened ('' = no such file, or
+  it is the CA in use anyway). }
+function us_adopt_exported_ca(const list_file:string; out note:string): boolean;
+var
+  pem, cert, key :TStringList;
+  ca_file, problem :string;
+begin
+  Result  := False;
+  note    := '';
+  ca_file := ChangeFileExt(list_file, CA_EXPORT_EXT);
+  If Not FileExists(ca_file) or Not FileExists(US_APACHE_BIN + '\openssl.exe') Then Exit;
+
+  pem  := TStringList.Create;
+  cert := TStringList.Create;
+  key  := TStringList.Create;
+  try
+    try
+      ForceDirectories(US_APACHE_CERTS);
+      pem.LoadFromFile(ca_file);
+      If pem.Count <= MAX_CA_PEM_LINES Then
+       begin
+         pem_block(pem, PEM_CERT_BEGIN, PEM_CERT_END, cert);
+         pem_block(pem, PEM_KEY_BEGIN, PEM_KEY_END, key);
+       end;
+      If (cert.Count = 0) or (key.Count = 0) Then
+        problem := 'it does not hold a certificate and its private key'
+      Else
+       begin
+         cert.SaveToFile(cert_path(CA_IMPORT_CERT));
+         key.SaveToFile(cert_path(CA_IMPORT_KEY));
+         problem := imported_ca_problem;
+       end;
+
+      If problem <> '' Then
+        note := 'The certificate authority in ' + ExtractFileName(ca_file) + ' was not taken over:' + sLineBreak +
+                problem + '. This installation keeps its own.'
+      Else If FileExists(cert_path(CA_CERT_NAME))
+              and (cert_thumbprint(CA_IMPORT_CERT) = cert_thumbprint(CA_CERT_NAME)) Then
+        note := ''   // Same CA: nothing to do
+      Else If replace_cert_file(CA_IMPORT_CERT, CA_CERT_NAME) and replace_cert_file(CA_IMPORT_KEY, CA_KEY_NAME) Then
+       begin
+         Result := True;
+         note   := 'The certificate authority of the old installation was taken over' + sLineBreak +
+                   '(' + ExtractFileName(ca_file) + '): Windows and the browsers trust it already.';
+       end
+      Else
+       begin
+         // Certificate and key no longer belong together: without the
+         // certificate the next certificate run creates a fresh CA
+         SysUtils.DeleteFile(cert_path(CA_CERT_NAME));
+         note := 'The certificate authority in ' + ExtractFileName(ca_file) + ' could not replace the' + sLineBreak +
+                 'files in ' + US_APACHE_CERTS + '. A new one was created.';
+       end;
+    except
+      on E: Exception do
+        note := 'The certificate authority in ' + ExtractFileName(ca_file) + ' could not be read' + sLineBreak +
+                '(' + E.Message + '). This installation keeps its own.';
+    end;
+  finally
+    SysUtils.DeleteFile(cert_path(CA_IMPORT_CERT));
+    SysUtils.DeleteFile(cert_path(CA_IMPORT_KEY));
+    key.Free;
+    cert.Free;
+    pem.Free;
+  end;
 end;
 
 end.

@@ -1651,9 +1651,15 @@ begin
       AProcess.Free;
    End;
 
-  //3)==MySQL running kill the MySQL server.
-  Sleep(4000);
-  us_kill_mysql_program;                  // Kills MySQL server
+  //3)==Stop the server cleanly - a killed server can leave damaged tables.
+  //   The stop logs in as root with the password file, so the new password
+  //   is saved first; after a failure the file still holds the old one.
+  If not Failed then
+   begin
+    us_save_mysql_password(new_password);   // Save new password to password file
+    MY_PWD := new_password;                 // Updated password global variable
+   end;
+  us_clean_stop_mysql_program;
 
   //4)==Delete temp file mysql-init.txt - it holds the new password in plain text
   If FileExists(USF_MYSQL_TEMP_SQL) and not DeleteFile(Pchar(USF_MYSQL_TEMP_SQL)) Then
@@ -1667,11 +1673,7 @@ begin
      us_MessageDlg(US_MYMAR_TXT+' Info','Failed to change root password. No action taken', mtcustom,[mbOk],0) ; //Display information message
    end
   Else           //Root password changed
-   begin
-    us_save_mysql_password(new_password);   // Save new password to password file
-    MY_PWD := new_password;                 // Updated password global variable
-    us_MessageDlg(US_MYMAR_TXT+' Info',US_MYMAR_TXT+' root password changed', mtcustom,[mbOk],0) ; //Display information message
-   End;
+    us_MessageDlg(US_MYMAR_TXT+' Info',US_MYMAR_TXT+' root password changed', mtcustom,[mbOk],0); //Display information message
 end;
 {--- End mysql_change_root_password -----------------------------------------}
 
